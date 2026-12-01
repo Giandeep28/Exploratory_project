@@ -6,7 +6,7 @@ import json
 import secrets
 import time
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,8 @@ from app.db import get_db
 from app.models import User
 
 ITERATIONS = 310_000
+AUTH_COOKIE_NAME = "shayam_session"
+REMEMBER_TTL_MINUTES = 7 * 24 * 60
 
 
 def hash_password(password: str) -> str:
@@ -34,30 +36,77 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
 
 
-def issue_token(user: User) -> str:
+def ttl_minutes_for(remember_me: bool = False) -> int:
+    return REMEMBER_TTL_MINUTES if remember_me else settings.token_ttl_minutes
+
+
+def issue_token(user: User, ttl_minutes: int | None = None) -> str:
+    lifetime = ttl_minutes if ttl_minutes is not None else settings.token_ttl_minutes
     payload = base64.urlsafe_b64encode(json.dumps({
-        "sub": user.username, "uid": user.id, "exp": int(time.time()) + settings.token_ttl_minutes * 60,
+        "sub": user.username, "uid": user.id, "exp": int(time.time()) + lifetime * 60,
+        "ver": user.auth_version,
     }, separators=(",", ":")).encode()).rstrip(b"=")
     signature = hmac.new(settings.token_secret.encode(), payload, hashlib.sha256).digest()
     return f"{payload.decode()}.{base64.urlsafe_b64encode(signature).rstrip(b'=').decode()}"
 
 
-def require_auth(authorization: str = Header(default=""), db: Session = Depends(get_db)):
-    if not settings.app_username or not settings.app_password_hash or len(settings.token_secret) < 32:
+def set_session_cookie(response: Response, token: str, max_age_seconds: int) -> None:
+    response.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=(settings.app_env == "production"),
+        max_age=max_age_seconds,
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(key=AUTH_COOKIE_NAME, path="/", samesite="lax")
+
+
+def _extract_raw_token(request: Request, authorization: str) -> str:
+    if authorization:
+        scheme, token = authorization.split(" ", 1)
+        if scheme.lower() != "bearer":
+            raise ValueError("Unsupported auth scheme")
+        return token
+    cookie_token = request.cookies.get(AUTH_COOKIE_NAME, "")
+    if not cookie_token:
+        raise ValueError("Missing credentials")
+    return cookie_token
+
+
+def require_auth(request: Request, authorization: str = Header(default=""), db: Session = Depends(get_db)):
+    if len(settings.token_secret) < 32:
         raise HTTPException(503, "Login is not configured")
     try:
-        scheme, token = authorization.split(" ", 1)
+        token = _extract_raw_token(request, authorization)
         payload_text, signature_text = token.split(".", 1)
         payload = payload_text.encode()
         expected = hmac.new(settings.token_secret.encode(), payload, hashlib.sha256).digest()
         signature = base64.urlsafe_b64decode(signature_text + "=" * (-len(signature_text) % 4))
         data = json.loads(base64.urlsafe_b64decode(payload_text + "=" * (-len(payload_text) % 4)))
-        valid = scheme.lower() == "bearer" and hmac.compare_digest(signature, expected) and data["exp"] > time.time()
+        valid = hmac.compare_digest(signature, expected) and data["exp"] > time.time()
     except (ValueError, KeyError, TypeError, json.JSONDecodeError):
         raise HTTPException(401, "Login expired or invalid")
     user = db.scalar(select(User).where(User.id == data.get("uid"), User.is_active.is_(True))) if valid else None
-    if not user or user.username != data.get("sub"):
+    if not user or user.username != data.get("sub") or data.get("ver", 0) != user.auth_version:
         raise HTTPException(401, "Login expired or invalid")
+    request.state.token_exp = data["exp"]
+    return user
+
+
+def require_admin(user: User = Depends(require_auth)) -> User:
+    if user.role != "admin":
+        raise HTTPException(403, "Only an admin can perform this action")
+    return user
+
+
+def require_manager_or_admin(user: User = Depends(require_auth)) -> User:
+    if user.role == "cashier":
+        raise HTTPException(403, "Cashiers do not have permission to modify inventory, procurement, or imports")
     return user
 
 

@@ -1,0 +1,35 @@
+# Production override for automatic HTTPS via Caddy.
+# Usage:
+#   copy Caddyfile.example Caddyfile
+#   set APP_ENV=production and APP_DOMAIN=your-domain.com in .env
+#   docker compose -f compose.yaml -f compose.prod.yaml up --build -d
+services:
+  db:
+    ports: !reset []
+
+  backend:
+    ports: !reset []
+
+  frontend:
+    ports: !reset []
+    expose:
+      - "80"
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN for HTTPS certificates}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+
+volumes:
+  caddy_data:
+  caddy_config:

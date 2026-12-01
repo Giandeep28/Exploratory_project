@@ -4,6 +4,7 @@ from sqlalchemy import engine_from_config, pool
 from app.config import settings
 from app.db import Base
 from app import models  # noqa: F401
+from app import billing_models  # noqa: F401
 
 config = context.config
 target_metadata = Base.metadata

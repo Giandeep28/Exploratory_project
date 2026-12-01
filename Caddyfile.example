@@ -1,0 +1,14 @@
+# Replace {$APP_DOMAIN} with your real store domain (e.g. inventory.example.com)
+# or use `:443` / internal TLS for LAN-only hosting.
+{$APP_DOMAIN:localhost} {
+	encode gzip zstd
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	reverse_proxy frontend:80
+}

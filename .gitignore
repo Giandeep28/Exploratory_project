@@ -6,3 +6,6 @@ frontend/.env
 frontend/node_modules/
 frontend/dist/
 *.db
+backups/
+imports_inbox/
+__pycache__/
