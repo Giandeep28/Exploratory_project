@@ -912,15 +912,47 @@ class StoreApiTests(unittest.TestCase):
         )
         self.assertEqual(dup.status_code, 409)
 
-        # 2. Gemini Vision OCR temporarily commented out:
-        # img_buf = io.BytesIO()
-        # Image.new("RGB", (320, 120), color="white").save(img_buf, format="PNG")
-        # png_bytes = img_buf.getvalue()
-        # ...
+        # 2. Handwritten image / scan extracted via Gemini Vision (mocked structured JSON response)
+        img_buf = io.BytesIO()
+        Image.new("RGB", (320, 120), color="white").save(img_buf, format="PNG")
+        png_bytes = img_buf.getvalue()
+
+        fake_vision_json = json.dumps({
+            "supplier_name": "Handwritten Note",
+            "document_number": None,
+            "items": [
+                {"medicine_name": "Paracetamol 500 mg", "brand_name": "Crocin", "quantity": 5, "confidence": 0.96},
+                {"medicine_name": "Azithromycin 500mg", "brand_name": "Azee", "quantity": 8, "price": 110.0, "confidence": 0.94},
+            ],
+        })
+
+        class _FakeModels:
+            def generate_content(self, **_kwargs):
+                return type("_Resp", (), {"text": fake_vision_json})()
+
+        class _FakeClient:
+            def __init__(self, **_kwargs):
+                self.models = _FakeModels()
+
+        with patch.object(settings, "gemini_api_key", "test-gemini-key"), patch("google.genai.Client", _FakeClient):
+            auto2 = self.client.post(
+                "/api/imports/auto",
+                headers=headers,
+                files={"file": ("handwritten.png", io.BytesIO(png_bytes), "image/png")},
+            )
+        self.assertEqual(auto2.status_code, 200, auto2.text)
+        res2 = auto2.json()
+        self.assertEqual(res2["extractor_used"], "gemini_vision")
+        self.assertEqual(res2["medicines_created"], 1)
+        self.assertEqual(res2["batches_updated"], 1)
+        self.assertEqual(res2["auto_batches_created"], 1)
+        self.assertTrue(any("AUTO-" in w for w in res2["warnings"]))
+        self.assertEqual(self.client.get("/api/stock?search=Paracetamol", headers=headers).json()[0]["quantity"], 20)
+        self.assertEqual(self.client.get("/api/stock?search=Azithromycin", headers=headers).json()[0]["quantity"], 8)
 
         history = self.client.get("/api/imports/history", headers=headers)
         self.assertEqual(history.status_code, 200)
-        self.assertGreaterEqual(len(history.json()), 1)
+        self.assertGreaterEqual(len(history.json()), 2)
 
     def test_watch_folder_auto_ingests_inbox_file(self):
         import time
@@ -946,7 +978,6 @@ class StoreApiTests(unittest.TestCase):
             self.assertEqual(len(processed_files), 1)
             self.assertEqual(self.client.get("/api/stock?search=Dolo", headers=headers).json()[0]["quantity"], 12)
 
-    @unittest.skip("Gemini Vision OCR temporarily commented out in document_extractor.py")
     def test_auto_import_rotates_free_gemini_models_and_keys_on_quota(self):
         from PIL import Image
 

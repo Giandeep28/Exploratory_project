@@ -579,20 +579,18 @@ def _extract_pdf_or_image(raw: bytes, fmt: str, mime_type: str) -> dict:
         except Exception as exc:
             raise HTTPException(422, "Could not open the uploaded image file.") from exc
 
-    # Gemini Vision OCR temporarily disabled (uncomment below to re-enable AI vision extraction):
-    vision_configured = False
+    vision_configured = bool(_configured_gemini_keys())
     vision_model_used = ""
-    # vision_configured = bool(_configured_gemini_keys())
-    # if needs_vision_or_ocr and not rows and vision_configured:
-    #     try:
-    #         vision_rows, vision_text, vision_model_used = _extract_with_gemini_vision(raw, mime_type)
-    #         if vision_rows:
-    #             rows = vision_rows
-    #             extractor_used = "gemini_vision"
-    #             if vision_text:
-    #                 extracted_text = vision_text
-    #     except Exception:
-    #         logger.warning("Gemini Vision extraction failed across configured fallback chain; falling back to local OCR", exc_info=True)
+    if needs_vision_or_ocr and not rows and vision_configured:
+        try:
+            vision_rows, vision_text, vision_model_used = _extract_with_gemini_vision(raw, mime_type)
+            if vision_rows:
+                rows = vision_rows
+                extractor_used = "gemini_vision"
+                if vision_text:
+                    extracted_text = vision_text
+        except Exception:
+            logger.warning("Gemini Vision extraction failed across configured fallback chain; falling back to local OCR", exc_info=True)
 
     if needs_vision_or_ocr and not rows:
         ocr_parts = []
@@ -623,8 +621,13 @@ def _extract_pdf_or_image(raw: bytes, fmt: str, mime_type: str) -> dict:
 
     if rows:
         msg = f"Recognized {len(rows)} medicine line{'s' if len(rows) == 1 else ''} ({extractor_used.replace('_', ' ')})."
+    elif vision_configured:
+        msg = "No medicine lines were recognized automatically. Use the preview image below to review or enter lines manually."
     else:
-        msg = "No structured item table was recognized automatically by local OCR. Use the preview image below to review or enter lines manually."
+        msg = (
+            "No structured table was recognized automatically by local OCR. "
+            "Set GEMINI_API_KEY in .env for automatic handwritten & scanned invoice recognition, or use the preview image below to add lines manually."
+        )
 
     return {
         "format": fmt,
@@ -650,7 +653,7 @@ def extract_document_preview(raw: bytes, filename: str, content_type: str | None
         "format": fmt,
         "extractor_used": "digital",
         "vision_model": "",
-        "vision_configured": False,
+        "vision_configured": bool(_configured_gemini_keys()),
         "rows": rows,
         "count": len(rows),
         "note": "Preview only. No database records were changed.",
